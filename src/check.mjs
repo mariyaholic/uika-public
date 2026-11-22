@@ -60,6 +60,7 @@ export async function check({ root } = {}) {
   console.log("\n== runtimes ==");
   for (const [n, v] of Object.entries(runtimes)) console.log(`${n.padEnd(8)} ${v ?? "MISSING"}`);
   console.log("\n== posture reminders (estate.json) ==");
-  console.log("session: mtime-first freshness scan, then WORKSTACK.md");
+  console.log("session: mtime-first freshness scan, then WORKSTACK.md + LEARNINGS.md");
+  console.log("incidents: capture Encore SIM entry in LEARNINGS.md on failure/OOM/timeout/workaround (ADR-0071)");
   console.log("git: free except main | secrets: egress-locked | self-edit: full lock");
 }

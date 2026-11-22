@@ -16,12 +16,14 @@ Run the repo's suite per its WORKSTACK "Verification" section — usually: lint 
 - Add open threads for anything left unbuilt or untested, with the smallest next action.
 - Update the "Verification" section if the runbook changed.
 
-## 3. Memory hygiene & Cross-Repo SIM Sync
+## 3. Memory hygiene & Encore SIM Gate
 - If auto-memory was written: skim what it saved; delete stale, keep ≤ a line per entry in MEMORY.md.
 - Anything that hardened into decision/behavior → real home: ADR (decisions, checked with `uika manuscriptus check|next`), LEARNINGS.md (`Encore` SIM schema, ADR-0071), or the repo's AGENTS.md via chat proposal only (self-edit lock).
+- Automatic incident capture triggers: whenever the session hits an unexpected failure, OOM (`exit 137`), command timeout (`600s`), CI/audit failure, or non-obvious workaround, append a structured Encore SIM entry (`Area`, `Problem cluster`, `Root cause`, `Rationale`, `Predicted vs observed`, `Provenance`) to `LEARNINGS.md` in the same PR (never only in `WORKSTACK.md` or `notes/`).
+- Wrap-gate check: if `WORKSTACK.md` `Blockers:` is non-empty or the PR fixes a failure/timeout/OOM, verify a `LEARNINGS.md` SIM entry was added (passes `uika encore lint`) or explicitly mark `no new SIM incident` in the handoff block, and run `uika session check`.
 - In sibling repos, after adding an `Encore` SIM entry to `LEARNINGS.md`, sync it back to the canonical estate repo:
-  - If the main estate is on local disk: `node <UIKA_ROOT>/bin/uika.mjs encore ingest LEARNINGS.md --root <UIKA_ROOT>`.
-  - In cloud sessions without local disk access (when `gh` can access `<owner>/<estate-repo>`): `uika encore push LEARNINGS.md --auto-merge` (otherwise keep it committed in `LEARNINGS.md` for `uika encore pull-github`).
+  - If the main estate is on local disk: `node <UIKA_ROOT>/bin/uika.mjs encore ingest LEARNINGS.md --root <UIKA_ROOT> --apply`.
+  - In cloud sessions without local disk access (when `gh` can access `<ESTATE_REPO>`): `uika encore push LEARNINGS.md --repo <ESTATE_REPO> --auto-merge --apply` (otherwise keep it committed in `LEARNINGS.md` for `uika encore pull-github`).
 
 ## 4. Register
 - New estate-level decision made today without an ADR → draft it before wrap (`register/adr/`) after running `uika manuscriptus next`.

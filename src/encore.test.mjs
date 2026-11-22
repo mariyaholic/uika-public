@@ -4,7 +4,7 @@ import assert from "node:assert";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { parseLearnings, lintLearnings, encore } from "./encore.mjs";
+import { parseLearnings, lintLearnings, encore, resolveLearningsPath } from "./encore.mjs";
 
 test("parseLearnings parses SIM fields, categories, and skill correctly", () => {
   const markdown = `
@@ -221,6 +221,75 @@ test("encorePush and encorePullGithub respect dry-run, validate slugs, detect ba
     });
     assert.strictEqual(badPull.ok, false);
     assert.strictEqual(badPull.repoResults[0].status, "invalid");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveLearningsPath and encore commands support docs/LEARNINGS.md, sibling root LEARNINGS.md, and missing-file validation", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "uika-encore-sibling-"));
+  try {
+    assert.strictEqual(resolveLearningsPath(tmp), null);
+    const missingLint = await encore({ root: tmp, rest: ["lint"] });
+    assert.strictEqual(missingLint.ok, true);
+    assert.deepStrictEqual(missingLint.entries, []);
+
+    await assert.rejects(
+      () => encore({ root: tmp, rest: ["ingest", join(tmp, "entry.md")], apply: true }),
+      /No LEARNINGS\.md found/
+    );
+    await assert.rejects(
+      () => encore({ root: tmp, rest: ["bogus-cmd"] }),
+      /usage: encore/
+    );
+    await assert.rejects(
+      () => encore({ root: tmp, rest: ["pull-github"], opts: { owner: "example-owner" } }),
+      /No register\/LEARNINGS\.md found/
+    );
+
+    const siblingLearnings = join(tmp, "LEARNINGS.md");
+    writeFileSync(siblingLearnings, "# Sibling Learnings\n", "utf8");
+    assert.strictEqual(resolveLearningsPath(tmp), siblingLearnings);
+
+    const patchFile = join(tmp, "entry.md");
+    writeFileSync(
+      patchFile,
+      [
+        "### Timeout guard in sibling build",
+        "- **Area:** cli",
+        "- **Problem cluster:** 600s build timeout",
+        "- **Root cause:** unbounded test fan-out",
+        "- **Rationale:** cap worker pool size",
+        "- **Predicted vs observed:** predicted 200s, observed 600s timeout before cap",
+        "- **Provenance:** sibling#12",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const ing = await encore({ root: tmp, rest: ["ingest", patchFile], apply: true });
+    assert.strictEqual(ing.ok, true);
+    assert.strictEqual(ing.ingested, 1);
+
+    const linted = await encore({ root: tmp, rest: ["lint"] });
+    assert.strictEqual(linted.ok, true);
+    assert.strictEqual(linted.entries.length, 1);
+
+    const listed = await encore({ root: tmp, rest: ["list", "cli"] });
+    assert.strictEqual(listed.entries.length, 1);
+
+    const summary = await encore({ root: tmp, rest: ["summary"] });
+    assert.strictEqual(summary.total, 1);
+    assert.deepStrictEqual(summary.byArea, { cli: 1 });
+
+    mkdirSync(join(tmp, "docs"), { recursive: true });
+    const docsLearnings = join(tmp, "docs", "LEARNINGS.md");
+    writeFileSync(docsLearnings, "# Docs Learnings\n", "utf8");
+    assert.strictEqual(resolveLearningsPath(tmp), docsLearnings);
+
+    mkdirSync(join(tmp, "register"), { recursive: true });
+    const regLearnings = join(tmp, "register", "LEARNINGS.md");
+    writeFileSync(regLearnings, "# Register Learnings\n", "utf8");
+    assert.strictEqual(resolveLearningsPath(tmp), regLearnings);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

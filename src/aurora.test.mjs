@@ -1,10 +1,11 @@
 // aurora.test.mjs — tests for Aurora auto-sync helper
 import test from "node:test";
 import assert from "node:assert";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { aurora } from "./aurora.mjs";
+import { aurora, propagateRepo, discoverGithubRepos } from "./aurora.mjs";
+import { lawBlock, FINGERPRINT, LAW_BEGIN, LAW_END } from "./adopt.mjs";
 
 test("aurora sync detects missing targets, skill drift, and home parity safely", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "uika-aurora-"));
@@ -134,4 +135,88 @@ test("discoverGithubRepos and discoverLocalRepos include private repos and exclu
 
   const localList = discoverLocalRepos(root);
   assert.deepStrictEqual(localList, [localRepo]);
+});
+
+test("discoverGithubRepos excludes es-transfer-* snapshot repos", () => {
+  const list = discoverGithubRepos({
+    owner: "example-owner",
+    execRunner: () => JSON.stringify([
+      { nameWithOwner: "example-owner/Uika" },
+      { nameWithOwner: "example-owner/uika-public" },
+      { nameWithOwner: "example-owner/es-transfer-2026-11" },
+      { nameWithOwner: "example-owner/ES-TRANSFER-backup" },
+      { nameWithOwner: "example-owner/sample-repo" },
+    ]),
+  });
+  assert.deepStrictEqual(list, ["example-owner/sample-repo"]);
+});
+
+test("propagateRepo and aurora sync use blockState for stale FINGERPRINT blocks and respect edited blocks unless forced", async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "uika-aurora-law-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const estateRoot = join(tmp, "estate");
+  const target = join(tmp, "sibling");
+  const fakeHome = join(tmp, "fakehome");
+  mkdirSync(estateRoot, { recursive: true });
+  mkdirSync(target, { recursive: true });
+  mkdirSync(fakeHome, { recursive: true });
+  writeFileSync(join(estateRoot, "estate.json"), JSON.stringify({
+    estate: {
+      skills: { homes: [] },
+      posture: { mode: "near-autopilot", selfEditLock: "full" },
+      roster: { harnesses: ["claude", "codex"], roles: ["impl", "review"] },
+      distribution: { targets: [{ repo: "sibling", path: target }] },
+    },
+  }));
+
+  const currentBlock = lawBlock(estateRoot);
+  const staleUnversioned = [
+    "# Sibling",
+    "",
+    LAW_BEGIN,
+    "## Uika estate law (generated — do not edit inside the markers)",
+    "- **Session start:** freshness scan, then read `WORKSTACK.md`.",
+    FINGERPRINT,
+    LAW_END,
+    "",
+  ].join("\n");
+  writeFileSync(join(target, "AGENTS.md"), staleUnversioned, "utf8");
+
+  // aurora sync detects drift on stale FINGERPRINT-bearing block
+  const syncStale = await aurora({ root: estateRoot, rest: ["sync"], opts: { homeDir: fakeHome } });
+  assert.strictEqual(syncStale.driftCount, 3);
+
+  const plan = await propagateRepo({ root: estateRoot, targetDir: target, apply: false });
+  assert.strictEqual(plan.changes.some((c) => c.kind === "uika-law-sync"), true);
+  assert.strictEqual(readFileSync(join(target, "AGENTS.md"), "utf8"), staleUnversioned);
+
+  const applied = await propagateRepo({ root: estateRoot, targetDir: target, apply: true });
+  assert.strictEqual(applied.changes.some((c) => c.kind === "uika-law-sync"), true);
+  const upgraded = readFileSync(join(target, "AGENTS.md"), "utf8");
+  assert.ok(upgraded.includes(currentBlock));
+
+  const second = await propagateRepo({ root: estateRoot, targetDir: target, apply: true });
+  assert.strictEqual(second.changes.length, 0);
+
+  const syncCurrent = await aurora({ root: estateRoot, rest: ["sync"], opts: { homeDir: fakeHome } });
+  assert.strictEqual(syncCurrent.driftCount, 2);
+
+  const handEdited = upgraded.replace("Never push", "Never ever push");
+  writeFileSync(join(target, "AGENTS.md"), handEdited, "utf8");
+
+  const skipped = await propagateRepo({ root: estateRoot, targetDir: target, apply: true, force: false });
+  assert.strictEqual(skipped.changes.length, 0);
+  assert.strictEqual(readFileSync(join(target, "AGENTS.md"), "utf8"), handEdited);
+
+  const syncEditedNoForce = await aurora({ root: estateRoot, rest: ["sync"], opts: { homeDir: fakeHome, force: false } });
+  assert.strictEqual(syncEditedNoForce.driftCount, 2);
+
+  const syncEditedForce = await aurora({ root: estateRoot, rest: ["sync"], opts: { homeDir: fakeHome, force: true } });
+  assert.strictEqual(syncEditedForce.driftCount, 3);
+
+  const forced = await propagateRepo({ root: estateRoot, targetDir: target, apply: true, force: true });
+  assert.strictEqual(forced.changes.some((c) => c.kind === "uika-law-sync"), true);
+  assert.ok(readFileSync(join(target, "AGENTS.md"), "utf8").includes(currentBlock));
+  assert.ok(readdirSync(target).some((f) => f.startsWith("AGENTS.md.bak-")));
 });

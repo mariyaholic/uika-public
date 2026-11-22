@@ -6,15 +6,19 @@
 // `uika_stop_<session>` inside an existing `.git/` directory, or in the OS temp directory when the
 // target has no `.git/` directory. It never creates `.git/` and writes nothing else.
 import { readFileSync, existsSync, writeFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { resolveProject } from "./find.mjs";
 import { HANDLE } from "./lint.mjs";
+import { resolveLearningsPath, lintLearnings } from "./encore.mjs";
 
 const HANDOFF_KEYS = ["From→To", "Done", "Next", "Files", "Verify", "Blockers"];
 const MIGRATED = /<!--\s*uika:migrated\s*-->/;
 const HANDLE_IN_BLOCK = /^From→To:\s*(\S+)\s*→\s*(\S+)/;
+const INCIDENT_SIGNAL = /\b(oom|exit\s*137|timeout|600s|ci\s+fail(?:ure)?|audit\s+fail(?:ure)?|workaround|crash|failed|failure)\b/i;
+const NO_NEW_SIM = /\bno new sim incident\b/i;
 
 // Pure analysis of a WORKSTACK body — the unit tests drive this directly.
 export function analyzeWorkstack(text) {
@@ -23,11 +27,16 @@ export function analyzeWorkstack(text) {
   const badHandles = [];
   let blocks = 0;
   const handoffs = [];
+  const nonMigratedBlocks = [];
   let seen;
+  let current = null;
 
   for (const raw of lines) {
     const line = raw.replace(/^\s*(?:-\s+)?/, "");
-    if (MIGRATED.test(line)) migrated = true;
+    if (MIGRATED.test(line)) {
+      migrated = true;
+      current = null;
+    }
     const h = line.match(HANDLE_IN_BLOCK);
     if (/^From→To:/.test(line)) {
       blocks++;
@@ -35,17 +44,40 @@ export function analyzeWorkstack(text) {
       handoffs.push(seen);
       if (!h) badHandles.push("(malformed From→To)");
       else if (!migrated) for (const x of h.slice(1)) if (!HANDLE.test(x)) badHandles.push(x);
+      if (!migrated) {
+        current = { lines: [line], fields: {} };
+        nonMigratedBlocks.push(current);
+      }
     }
     const key = HANDOFF_KEYS.find((k) => new RegExp(`^${k}:\\s*\\S`).test(line));
-    if (seen && key) seen.add(key);
-    else seen = undefined; // Blank lines, headings, fences and prose end this six-line block.
+    if (seen && key) {
+      seen.add(key);
+      if (current && !migrated) {
+        if (!/^From→To:/.test(line)) current.lines.push(line);
+        current.fields[key] = line.slice(key.length + 1).trim();
+      }
+    } else if (!/^From→To:/.test(line)) {
+      seen = undefined; // Blank lines, headings, fences and prose end this six-line block.
+      current = null;
+    }
   }
+
+  const latest = nonMigratedBlocks[0] ?? null;
+  const blockersVal = latest?.fields.Blockers ?? "";
+  const hasActiveBlocker = Boolean(blockersVal && !/^none\b/i.test(blockersVal));
+  const signalText = latest ? [latest.fields.Done ?? "", latest.fields.Verify ?? "", blockersVal].join("\n") : "";
+  const hasIncidentSignal = Boolean(latest && INCIDENT_SIGNAL.test(signalText));
+  const noNewSimExplicit = Boolean(latest && NO_NEW_SIM.test(latest.lines.join("\n")));
+
   return {
     blocks,
     badHandles,
     completeBlock: blocks > 0 && handoffs.every((keys) => keys.size === HANDOFF_KEYS.length),
     hasHandle: /[a-z]+\.[a-z]+/i.test(text),
     migrated,
+    hasActiveBlocker,
+    hasIncidentSignal,
+    noNewSimExplicit,
   };
 }
 
@@ -67,6 +99,22 @@ function readHookPayload() {
   }
 }
 
+function gitDirtyPaths(root, relPaths) {
+  try {
+    const out = execFileSync(
+      "git",
+      ["-C", root, "status", "--porcelain", "--", ...relPaths],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    return out
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => line.slice(3).trim().replace(/^"(.*)"$/, "$1").replace(/^.* -> /, ""));
+  } catch {
+    return null;
+  }
+}
+
 export function runChecks(root) {
   const ws = read(join(root, "WORKSTACK.md"));
   const a = analyzeWorkstack(ws);
@@ -74,11 +122,34 @@ export function runChecks(root) {
   if (!a.blocks) findings.push("no handoff block in WORKSTACK.md — write a 6-line From→To block (skills/handoff-protocol)");
   if (a.badHandles.length) findings.push(`handle(s) not <harness>.<role>: ${a.badHandles.join(", ")}`);
   if (a.blocks && !a.completeBlock) findings.push("a handoff block is missing keys — From→To/Done/Next/Files/Verify/Blockers");
-  const learnings = join(root, "LEARNINGS.md");
-  if (existsSync(learnings)) {
-    const body = read(learnings).replace(/^#.*$/gm, "").trim();
+
+  const learningsPath = resolveLearningsPath(root);
+  let simEntries = 0;
+  if (learningsPath) {
+    const raw = read(learningsPath);
+    const body = raw.replace(/^#.*$/gm, "").trim();
     if (!body) findings.push("LEARNINGS.md exists but has no entry for this wrap");
+    const { entries, errors } = lintLearnings(raw);
+    simEntries = entries.length;
+    for (const err of errors) findings.push(`LEARNINGS.md SIM lint: ${err}`);
   }
+
+  if ((a.hasActiveBlocker || a.hasIncidentSignal) && !a.noNewSimExplicit) {
+    if (!learningsPath || simEntries === 0) {
+      findings.push("WORKSTACK.md has an active blocker or failure/timeout/OOM signal, but LEARNINGS.md has no Encore SIM entry — append a SIM entry or mark 'no new SIM incident'");
+    } else {
+      const relLearnings = relative(root, learningsPath).replace(/\\/g, "/");
+      const dirty = gitDirtyPaths(root, ["WORKSTACK.md", relLearnings]);
+      if (dirty) {
+        const wsDirty = dirty.some((p) => p === "WORKSTACK.md" || p.endsWith("/WORKSTACK.md"));
+        const learningsDirty = dirty.some((p) => p === relLearnings || p.endsWith(`/${relLearnings}`));
+        if (wsDirty && !learningsDirty) {
+          findings.push(`WORKSTACK.md is modified with an active blocker or incident signal while ${relLearnings} is unchanged — append an Encore SIM entry or mark 'no new SIM incident'`);
+        }
+      }
+    }
+  }
+
   return { ok: findings.length === 0, findings, analyzed: a };
 }
 

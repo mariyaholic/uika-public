@@ -8,7 +8,7 @@ operate across repositories with one consistent law, fingerprinted blocks, and v
 ## Session Start (Mandatory)
 1. **Freshness scan (mtime-first)**: list the 10-15 most recently modified non-ignored files
    under the working directory before exploring further.
-2. **Read WORKSTACK.md** at the repo root if it exists; it is the ledger of open threads.
+2. **Read WORKSTACK.md and LEARNINGS.md** (`docs/LEARNINGS.md` or `register/LEARNINGS.md` in an estate root) before starting heavy builds or tool runs; `WORKSTACK.md` is the ledger of open threads and `LEARNINGS.md` holds prior incident countermeasures.
 3. **Confirm your harness identity** before writing anything harness-specific.
 
 ## Estate Architecture & Layout
@@ -32,6 +32,7 @@ operate across repositories with one consistent law, fingerprinted blocks, and v
   feature branches; never push or rewrite `main`.
 - **Handoff protocol**: record thread state in `WORKSTACK.md` using the 6-line block:
   `From→To / Done / Next / Files / Verify / Blockers`.
+- **Encore SIM incidents (ADR-0071)**: whenever a session hits an unexpected failure, OOM (`exit 137`), command timeout (`600s`), CI/audit failure, or non-obvious workaround, append a structured SIM entry (`Area`, `Problem cluster`, `Root cause`, `Rationale`, `Predicted vs observed`, `Provenance`) to `LEARNINGS.md` in the same PR (never only in `WORKSTACK.md` or scratch notes), or mark `no new SIM incident` when none occurred.
 
 ## Core Code Conventions
 1. **Zero external dependencies**: Core CLI modules must rely exclusively on Node.js ≥22 built-ins

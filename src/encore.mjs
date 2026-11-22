@@ -2,11 +2,20 @@
 import { readFileSync, existsSync, writeFileSync, renameSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { discoverGithubRepos } from "./aurora.mjs";
 
 const VALID_AREAS = new Set(["skills", "video", "deploy", "design", "state-machines", "delegation", "cli", "security", "data"]);
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const VALID_SUBS = new Set(["list", "lint", "summary", "ingest", "push", "pull-github"]);
+
+export function resolveLearningsPath(root) {
+  for (const rel of ["register/LEARNINGS.md", "docs/LEARNINGS.md", "LEARNINGS.md"]) {
+    const candidate = join(root, ...rel.split("/"));
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
 
 export function parseLearnings(content) {
   const lines = content.split(/\r?\n/);
@@ -255,8 +264,12 @@ export async function encore({ root, rest, apply = false, opts = {} }) {
   const [sub = "list", filterAreaArg] = rest;
   const isApply = Boolean(apply || opts?.apply);
 
+  if (!VALID_SUBS.has(sub)) {
+    throw new Error("usage: encore list [area] [--skill <name>] [--json] | summary [--json] | lint | ingest <file> [--apply] | push <file> --repo <owner/name> [--auto-merge] [--apply] | pull-github --owner <owner> | --repos <a,b> [--apply]");
+  }
+
   if (sub === "push") {
-    const srcPath = filterAreaArg ?? (existsSync(join(root, "register", "LEARNINGS.md")) ? join(root, "register", "LEARNINGS.md") : join(root, "LEARNINGS.md"));
+    const srcPath = filterAreaArg ?? resolveLearningsPath(root) ?? join(root, "LEARNINGS.md");
     const repoSlug = opts?.repo ?? process.env.UIKA_ESTATE_REPO;
     if (!repoSlug) {
       throw new Error("usage: encore push <file> --repo <owner/name> [--auto-merge] [--apply] (or set UIKA_ESTATE_REPO)");
@@ -269,16 +282,6 @@ export async function encore({ root, rest, apply = false, opts = {} }) {
       console.log(`Encore push (${repoSlug}): ${res.pushed} pushed, ${res.skipped} duplicate(s) skipped${res.prUrl ? ` -> ${res.prUrl}` : ""}.`);
     }
     return res;
-  }
-
-  const learningsPath = join(root, "register/LEARNINGS.md");
-  if (!existsSync(learningsPath)) {
-    if (opts?.json) {
-      console.log(JSON.stringify(sub === "summary" ? { total: 0, byArea: {}, bySkill: {} } : [], null, 2));
-    } else {
-      console.log("No LEARNINGS.md found at register/LEARNINGS.md");
-    }
-    return { ok: true, entries: [], errors: [] };
   }
 
   if (sub === "pull-github") {
@@ -300,6 +303,19 @@ export async function encore({ root, rest, apply = false, opts = {} }) {
       }
     }
     return res;
+  }
+
+  const learningsPath = resolveLearningsPath(root);
+  if (!learningsPath) {
+    if (sub === "ingest") {
+      throw new Error("No LEARNINGS.md found at register/LEARNINGS.md, docs/LEARNINGS.md, or LEARNINGS.md");
+    }
+    if (opts?.json) {
+      console.log(JSON.stringify(sub === "summary" ? { total: 0, byArea: {}, bySkill: {} } : [], null, 2));
+    } else {
+      console.log("No LEARNINGS.md found at register/LEARNINGS.md");
+    }
+    return { ok: true, entries: [], errors: [] };
   }
 
   const content = readFileSync(learningsPath, "utf8");
@@ -374,16 +390,17 @@ export async function encore({ root, rest, apply = false, opts = {} }) {
       throw new Error("usage: encore ingest <file> [--apply]");
     }
     const incoming = readFileSync(srcPath, "utf8");
+    const relTarget = relative(root, learningsPath).replace(/\\/g, "/");
     const res = ingestSimContent({ learningsPath, existingContent: content, incomingContent: incoming, apply: isApply });
     if (!isApply) {
-      console.log(`Encore ingest dry run: would ingest ${res.planned} SIM entries into register/LEARNINGS.md (${res.skipped} duplicate(s) skipped); pass --apply to write.`);
+      console.log(`Encore ingest dry run: would ingest ${res.planned} SIM entries into ${relTarget} (${res.skipped} duplicate(s) skipped); pass --apply to write.`);
       return { ok: true, dryRun: true, ingested: 0, planned: res.planned, skipped: res.skipped, byArea: res.byArea };
     }
     if (res.ingested === 0) {
       console.log(`Encore ingest found 0 new SIM entries (${res.skipped} duplicate(s) skipped).`);
       return { ok: true, dryRun: false, ingested: 0, skipped: res.skipped, byArea: {} };
     }
-    console.log(`Encore ingested ${res.ingested} SIM entries into register/LEARNINGS.md (${res.skipped} duplicate(s) skipped).`);
+    console.log(`Encore ingested ${res.ingested} SIM entries into ${relTarget} (${res.skipped} duplicate(s) skipped).`);
     return { ok: true, dryRun: false, ingested: res.ingested, skipped: res.skipped, byArea: res.byArea };
   }
 

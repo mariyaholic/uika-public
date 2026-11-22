@@ -21,9 +21,10 @@ Files: <paths touched or to touch>
 Verify: <exact command; receiver runs this first>
 Blockers: <none | one line>
 ```
-At most 10 lines. If it doesn't fit, the thread is too big: split it. Bulky output goes to a file; the block links the path.
+At most 10 lines. If it doesn't fit, the thread is too big: split it. Bulky output goes to a file; the block links the path. If `Blockers:` is non-empty or the session hit or fixed an unexpected failure, OOM (`exit 137`), timeout (`600s`), CI/audit failure, or non-obvious workaround, append an Encore SIM entry to `LEARNINGS.md` in the same PR, or write `no new SIM incident` in `Blockers:` or `Verify:`.
 
 ## Receiver rules
 1. Run `Verify` before anything else.
-2. Continue only `Next`.
-3. Anything outside `Files` needs a new block or a question to the estate.
+2. Read `LEARNINGS.md` alongside `WORKSTACK.md` before running heavy builds or tool runs.
+3. Continue only `Next`.
+4. Anything outside `Files` needs a new block or a question to the estate.

@@ -32,12 +32,18 @@ test("upsertBlock replaces between markers and preserves the rest", () => {
   assert.match(out, /NEW/);
 });
 
-test("lawBlock carries the law markers and the fingerprint", () => {
+test("lawBlock carries the law markers, fingerprint, Encore SIM rules, and stays <= 40 lines", () => {
   const b = lawBlock(root);
   assert.match(b, /uika:law:begin/);
   assert.match(b, /uika:law:end/);
   assert.match(b, /uika:generated/);
   assert.match(b, /From→To/);
+  assert.match(b, /LEARNINGS\.md/);
+  assert.match(b, /Encore SIM/);
+  assert.match(b, /no new SIM incident/);
+  assert.match(b, /uika session check/);
+  assert.match(b, /uika encore lint/);
+  assert.ok(b.split(/\r?\n/).length <= 40, `lawBlock exceeded 40 lines: ${b.split(/\r?\n/).length}`);
 });
 
 // --- token bridge (ADR-0043): five cases + dry-run + estate-source guard ---

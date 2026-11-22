@@ -24,8 +24,9 @@
     ],
     "sessionProtocol": {
       "freshness": "mtime-first",
-      "freshnessFallback": "git-status + WORKSTACK.md when mtime trail is ambiguous",
-      "workstack": "WORKSTACK.md at every managed repo root"
+      "freshnessFallback": "git-status + WORKSTACK.md + LEARNINGS.md when mtime trail is ambiguous",
+      "workstack": "WORKSTACK.md at every managed repo root",
+      "learnings": "read LEARNINGS.md (or the estate learnings ledger) at session start alongside WORKSTACK.md before heavy builds or tool runs; capture an Encore SIM entry in the same PR on unexpected failures, OOM (exit 137), command timeouts (600s), CI/audit failures, or non-obvious workarounds (ADR-0071)"
     },
     "budgets": { "alwaysLoadedFileLines": 200, "codexProjectDocBytes": 32768, "enforcement": "warn" },
     "distribution": {
