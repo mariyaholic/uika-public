@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { adopt, FINGERPRINT } from "./adopt.mjs";
+import { adopt, lawBlock, LAW_BEGIN, LAW_END } from "./adopt.mjs";
+import { blockState, renderBlock } from "./docs.mjs";
 import { skillHomes, findSkills } from "./skills.mjs";
 import { homeStates } from "./home.mjs";
 
@@ -88,14 +89,21 @@ export async function propagateRepo({ root, targetDir, apply = false, force = fa
     }
   }
 
-  // 3. uika:law AGENTS.md fingerprint sync (when opted in)
+  // 3. uika:law AGENTS.md block sync (when opted in)
   const agentsPath = join(absTarget, "AGENTS.md");
   if (existsSync(agentsPath)) {
     const agentsText = readFileSync(agentsPath, "utf8");
-    if (agentsText.includes("uika:law") && !agentsText.includes(FINGERPRINT)) {
-      changes.push({ kind: "uika-law-sync", file: "AGENTS.md", detail: "Update uika:law block to current FINGERPRINT" });
-      if (apply) {
-        await adopt({ root, rest: [absTarget, force ? "--force" : ""].filter(Boolean), apply: true, opts: { force } });
+    if (agentsText.includes("uika:law")) {
+      const expected = lawBlock(root);
+      const st = blockState(agentsText, LAW_BEGIN, LAW_END, expected);
+      if (st.state === "upgrade" || (st.state === "edited" && force)) {
+        const detail = st.state === "edited"
+          ? "Force-update hand-edited uika:law block to current lawBlock"
+          : `Upgrade uika:law block (${st.from ?? "stale"}) to current lawBlock`;
+        changes.push({ kind: "uika-law-sync", file: "AGENTS.md", detail });
+        if (apply) {
+          renderBlock(agentsPath, expected, { begin: LAW_BEGIN, end: LAW_END, apply: true, force, log: () => {} });
+        }
       }
     }
   }
@@ -212,7 +220,8 @@ export function discoverGithubRepos({ owner, execRunner = defaultExecRunner } = 
     ]);
     const parsed = JSON.parse(out || "[]");
     const excluded = new Set([`${resolvedOwner}/Uika`, `${resolvedOwner}/uika-public`]);
-    const list = parsed.map((r) => r.nameWithOwner).filter((slug) => slug && !excluded.has(slug));
+    const isSnapshot = (slug) => slug.toLowerCase().startsWith(`${resolvedOwner.toLowerCase()}/es-transfer-`);
+    const list = parsed.map((r) => r.nameWithOwner).filter((slug) => slug && !excluded.has(slug) && !isSnapshot(slug));
     if (list.length > 0) return list;
   } catch {}
   return DEFAULT_GITHUB_REPOS;
@@ -319,7 +328,11 @@ export async function aurora({ root, rest, opts }) {
         const agentsPath = join(t.path, "AGENTS.md");
         const hasAgents = existsSync(agentsPath);
         const agentsText = hasAgents ? readFileSync(agentsPath, "utf8") : "";
-        const isStale = !hasAgents || (agentsText.includes("uika:law") && !agentsText.includes(FINGERPRINT));
+        let isStale = !hasAgents;
+        if (hasAgents && agentsText.includes("uika:law")) {
+          const st = blockState(agentsText, LAW_BEGIN, LAW_END, lawBlock(root)).state;
+          isStale = st === "upgrade" || (st === "edited" && force);
+        }
         if (isStale) {
           console.log(`[drift] Target "${t.repo}" ${hasAgents ? "has drifted AGENTS.md" : "lacks AGENTS.md"}`);
           driftCount++;
