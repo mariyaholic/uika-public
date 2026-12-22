@@ -5,20 +5,20 @@
 
 ## What this repo is
 
-_TODO: one paragraph — what it does and who it is for._
+<!-- Summarize what this project does and who it is for. -->
 
 ## Build / test / run
 
-_TODO: the exact commands, and the environment they need._
+<!-- List exact build, test, and run commands plus required environment. -->
 
 ## Layout
 
-_TODO: the three or four directories a newcomer must know._
+<!-- Name the main directories a newcomer needs to know. -->
 
 ## Conventions
 
-_TODO: rules specific to this project (not estate law)._
+<!-- Project-specific rules (not estate law). -->
 
 ## Gotchas
 
-_TODO: known traps, flaky tests, data that must not be deleted._
+<!-- Known traps, flaky tests, or data that must not be deleted. -->

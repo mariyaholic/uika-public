@@ -11,8 +11,6 @@ import { lawBlock, claudeBlock, LAW_BEGIN, LAW_END, CLAUDE_BEGIN, CLAUDE_END, DO
 import { ESTATE, targetsOf } from "./targets.mjs";
 
 const TEMPLATES = fileURLToPath(new URL("../templates/", import.meta.url));
-const SECTIONS = ["What this repo is", "Build / test / run", "Layout", "Conventions", "Gotchas"];
-const README_SECTIONS = ["What / why", "Requirements", "Run", "Layout", "Status"];
 const VERSION_RE = /<!-- uika:docs (v\d+) · sha256:([0-9a-f]+) -->/;
 const LEGACY_RE = /This repo is Uika|Uika estate laws — the canonical source|# Target: ≤200 lines/;
 const CLAUDE_HAND_MAX = 15; // lines; beyond this it is a lawbook, not an adapter
@@ -99,31 +97,7 @@ function ensureH1(text, project) {
   return `# ${project} — agent instructions\n\n${text}`;
 }
 
-function missingSections(text) {
-  const present = new Set(headings(text).map((h) => h.title.toLowerCase().replace(/\s+/g, " ")));
-  return SECTIONS.filter((s) => !present.has(s.toLowerCase().replace(/\s+/g, " ")));
-}
-
-function insertBeforeBlock(text, chunk, begin) {
-  const i = text.indexOf(begin);
-  if (i === -1) return `${text.trimEnd()}\n\n${chunk}\n`;
-  return `${text.slice(0, i)}${chunk}\n${text.slice(i)}`;
-}
-
 function templateSections(project) { return template("agents-project.md", project); }
-
-function ensureProjectSections(text, project) {
-  const missing = missingSections(text);
-  if (!missing.length) return { text, added: [] };
-  const chunk = missing.map((s) => {
-    const line = templateSections(project).split("\n");
-    const at = line.findIndex((l) => l.toLowerCase() === `## ${s.toLowerCase()}`);
-    if (at === -1) return `## ${s}\n\n_TODO._\n`;
-    const end = line.findIndex((l, i) => i > at && /^## /.test(l));
-    return line.slice(at, end === -1 ? line.length : end).join("\n").trimEnd();
-  }).join("\n\n");
-  return { text: insertBeforeBlock(text, `${chunk}\n`, LAW_BEGIN), added: missing };
-}
 
 // Scaffold missing files only; never rewrites a project's own prose (migrate does repairs).
 export async function docsInit(repo, { apply = false, root = ESTATE, quiet = false } = {}) {
@@ -164,6 +138,12 @@ export async function docsInit(repo, { apply = false, root = ESTATE, quiet = fal
     actions.push("readme-created");
   }
   return actions;
+}
+
+function insertBeforeBlock(text, chunk, begin) {
+  const i = text.indexOf(begin);
+  if (i === -1) return `${text.trimEnd()}\n\n${chunk}\n`;
+  return `${text.slice(0, i)}${chunk}\n${text.slice(i)}`;
 }
 
 // One-shot repair of the legacy corpus: strip a pasted canonical law, fold a hand CLAUDE into
@@ -211,15 +191,13 @@ export async function docsMigrate({ root = ESTATE, repo, apply = false } = {}) {
       }
     }
 
-    // 3. Estate-managed header + project sections. Placeholder sections are only injected into a
-    // block-only file: a hand lawbook with its own headings keeps its structure (check reports gaps).
+    // 3. Ensure an H1 heading exists without injecting empty placeholder sections.
     const current = apply ? (read(agentsFile) ?? text) : text;
-    const hasOwnHeadings = headings(current).some((h) => h.level > 1 && !/Uika estate law/i.test(h.title));
-    const ensured = hasOwnHeadings ? { text: ensureH1(current, name), added: [] } : ensureProjectSections(ensureH1(current, name), name);
-    if (ensured.added.length) {
-      actions.push(`added project section placeholder(s): ${ensured.added.join(", ")}`);
-      if (apply) writeFileSync(agentsFile, ensured.text);
-    } else if (ensured.text !== current && apply) writeFileSync(agentsFile, ensured.text);
+    const withH1 = ensureH1(current, name);
+    if (withH1 !== current) {
+      actions.push("added H1 heading");
+      if (apply) writeFileSync(agentsFile, withH1);
+    }
 
     // 4. Scaffold the remaining gaps and seal the law block.
     const initActions = await docsInit(t.path, { apply, root, quiet: true });
@@ -269,8 +247,8 @@ export function checkRepo(root, path, { repo = basename(path), source = false } 
     } else if (!source) warn("AGENTS.md", "no-block", "no uika:law block");
     if (!agents.trimStart().startsWith("# ")) warn("AGENTS.md", "no-h1", "no H1 heading (estate-managed header)");
     if (!source) {
-      const missing = missingSections(agents);
-      if (missing.length) info("AGENTS.md", "no-project-sections", `missing project section(s): ${missing.join(", ")}`);
+      const hasProjectHeading = headings(agents).some((h) => h.level > 1 && !/Uika estate law/i.test(h.title));
+      if (!hasProjectHeading) info("AGENTS.md", "no-project-sections", "no non-law H2 project headings");
     }
     const blockLines = block ? block.split(/\r?\n/).length : 0;
     if (agents.split(/\r?\n/).length > LAW_BUDGET) warn("AGENTS.md", "budget", `${agents.split(/\r?\n/).length} lines > ${LAW_BUDGET}`);
@@ -298,10 +276,8 @@ export function checkRepo(root, path, { repo = basename(path), source = false } 
     if (!readmeBody.trimStart().startsWith("# ")) warn("README.md", "no-h1", "no H1 heading");
     const broken = linkFindings(path, readme);
     if (broken.length) warn("README.md", "broken-links", `link target(s) missing: ${broken.join(", ")}`);
-    const present = new Set(headings(readme).map((h) => h.title.toLowerCase()));
-    const missing = README_SECTIONS.filter((s) => !present.has(s.toLowerCase()));
-    if (missing.length === README_SECTIONS.length) info("README.md", "no-standard-sections", "README has none of the standard sections");
-    else if (missing.length) info("README.md", "partial-sections", `missing README section(s): ${missing.join(", ")}`);
+    const bodyOnly = readmeBody.replace(/^#[^\n]*\n?/, "").trim();
+    if (!bodyOnly) info("README.md", "empty-body", "README has no body text below the H1");
     if (/TODO/.test(readme)) info("README.md", "placeholder", "README still has TODO placeholders");
     const claims = [...readme.matchAll(/(\d+)\s+(?:coding\s+)?harnesses/gi)].map((m) => Number(m[1]));
     if (claims.some((n) => n !== 10)) warn("README.md", "stale-claim", `harness count claim ${claims.join("/")} != 10`);

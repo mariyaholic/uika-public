@@ -1,10 +1,11 @@
 // aurora.test.mjs — tests for Aurora auto-sync helper
 import test from "node:test";
 import assert from "node:assert";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { aurora } from "./aurora.mjs";
+import { aurora, propagateRepo, discoverGithubRepos } from "./aurora.mjs";
+import { lawBlock, claudeBlock, FINGERPRINT, LAW_BEGIN, LAW_END, CLAUDE_BEGIN, CLAUDE_END } from "./adopt.mjs";
 
 test("aurora sync detects missing targets, skill drift, and home parity safely", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "uika-aurora-"));
@@ -31,8 +32,8 @@ test("aurora sync detects missing targets, skill drift, and home parity safely",
     const res = await aurora({ root: tmp, rest: ["sync"], opts: { homeDir: fakeHome } });
     assert.strictEqual(res.ok, true);
     assert.strictEqual(res.drift, true);
-    // 1 target missing + 1 skill missing in ~/.agents/skills + 2 home faces absent (dsh, hermes)
-    assert.ok(res.driftCount >= 3);
+    // 1 target missing + 1 skill missing in ~/.agents/skills + 3 home faces absent (home, dsh, hermes)
+    assert.ok(res.driftCount >= 4);
   } finally {
     process.env.HOME = origHome;
   }
@@ -134,4 +135,108 @@ test("discoverGithubRepos and discoverLocalRepos include private repos and exclu
 
   const localList = discoverLocalRepos(root);
   assert.deepStrictEqual(localList, [localRepo]);
+});
+
+test("discoverGithubRepos excludes es-transfer-* snapshots, *-public, and public -dev twins", () => {
+  const list = discoverGithubRepos({
+    owner: "example-owner",
+    execRunner: () => JSON.stringify([
+      { nameWithOwner: "example-owner/Uika", name: "Uika", isPrivate: true },
+      { nameWithOwner: "example-owner/es-transfer-snap", name: "es-transfer-snap", isPrivate: true },
+      { nameWithOwner: "example-owner/widget-public", name: "widget-public", isPrivate: false },
+      { nameWithOwner: "example-owner/app", name: "app", isPrivate: false },
+      { nameWithOwner: "example-owner/app-dev", name: "app-dev", isPrivate: true },
+      { nameWithOwner: "example-owner/standalone", name: "standalone", isPrivate: false },
+    ]),
+  });
+  assert.deepStrictEqual(list, ["example-owner/app-dev", "example-owner/standalone"]);
+});
+
+test("propagateRepo upgrades stale uika:law via blockState, skips public repos, collapses CLAUDE checkpoints, and strips _TODO sections", async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "uika-aurora-law-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const estateRoot = join(tmp, "estate");
+  const privRepo = join(tmp, "priv");
+  const pubRepo = join(tmp, "pub");
+  mkdirSync(join(estateRoot, "projects"), { recursive: true });
+  mkdirSync(privRepo, { recursive: true });
+  mkdirSync(pubRepo, { recursive: true });
+  writeFileSync(join(estateRoot, "estate.json"), JSON.stringify({
+    estate: { posture: { mode: "near-autopilot", selfEditLock: "full" } },
+  }));
+  writeFileSync(join(estateRoot, "projects", "registry.json"), JSON.stringify({
+    projects: {
+      priv: { paths: [privRepo], audience: "personal" },
+      pub: { paths: [pubRepo], audience: "public" },
+    },
+  }));
+
+  const currentBlock = lawBlock(estateRoot);
+  writeFileSync(join(privRepo, "AGENTS.md"), [
+    "# Priv",
+    "",
+    "## What this repo is",
+    "",
+    "_TODO: fill this in._",
+    "",
+    "## Build",
+    "",
+    "Run `node --test`.",
+    "",
+    LAW_BEGIN,
+    "- stale",
+    FINGERPRINT,
+    LAW_END,
+    "",
+  ].join("\n"));
+  writeFileSync(join(privRepo, "CLAUDE.md"), [
+    "# CLAUDE.md",
+    "",
+    "@AGENTS.md",
+    "",
+    "## Checkpoints for long or delegated work",
+    "",
+    "- Run `scripts/agent/checkpoint`.",
+    "",
+    "## Custom",
+    "",
+    "Keep this line.",
+    "",
+    CLAUDE_BEGIN,
+    "@AGENTS.md",
+    CLAUDE_END,
+    "",
+  ].join("\n"));
+  writeFileSync(join(pubRepo, "AGENTS.md"), `# Pub\n\n${LAW_BEGIN}\n- old\n${FINGERPRINT}\n${LAW_END}\n`);
+
+  const pubRes = await propagateRepo({ root: estateRoot, targetDir: pubRepo, apply: true });
+  assert.strictEqual(pubRes.changes.length, 0);
+
+  const res = await propagateRepo({ root: estateRoot, targetDir: privRepo, apply: true });
+  assert.ok(res.changes.some((c) => c.kind === "uika-law-sync"));
+  assert.ok(res.changes.some((c) => c.kind === "agents-todo-strip"));
+  assert.ok(res.changes.some((c) => c.kind === "claude-adapter-sync"));
+
+  const agents = readFileSync(join(privRepo, "AGENTS.md"), "utf8");
+  assert.ok(agents.includes(currentBlock));
+  assert.ok(!agents.includes("_TODO:"));
+  assert.ok(agents.includes("Run `node --test`."));
+
+  const claude = readFileSync(join(privRepo, "CLAUDE.md"), "utf8");
+  assert.ok(!claude.includes("scripts/agent/checkpoint"));
+  assert.ok(claude.includes("Keep this line."));
+  assert.ok(claude.includes(claudeBlock()));
+  assert.strictEqual((claude.match(/@AGENTS\.md/g) || []).length, 1);
+
+  const again = await propagateRepo({ root: estateRoot, targetDir: privRepo, apply: true });
+  assert.strictEqual(again.changes.length, 0);
+
+  // Hand-edited versioned block is skipped without force, overwritten with backup when forced
+  const edited = agents.replace("Never push", "Never ever push");
+  writeFileSync(join(privRepo, "AGENTS.md"), edited);
+  const skipped = await propagateRepo({ root: estateRoot, targetDir: privRepo, apply: true, force: false });
+  assert.strictEqual(skipped.changes.length, 0);
+  const forced = await propagateRepo({ root: estateRoot, targetDir: privRepo, apply: true, force: true });
+  assert.ok(forced.changes.some((c) => c.kind === "uika-law-sync"));
+  assert.ok(readdirSync(privRepo).some((f) => f.startsWith("AGENTS.md.bak-")));
 });

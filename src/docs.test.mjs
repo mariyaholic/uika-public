@@ -117,7 +117,8 @@ test("docsInit scaffolds AGENTS/CLAUDE/README and is idempotent", async (t) => {
   assert.match(agents, /uika:law:begin/);
   assert.match(readFileSync(join(repo, "CLAUDE.md"), "utf8"), /@AGENTS\.md/);
   assert.match(readFileSync(join(repo, "README.md"), "utf8"), /## Requirements/);
-  writeFileSync(join(repo, "AGENTS.md"), readFileSync(join(repo, "AGENTS.md"), "utf8").replace("_TODO: one paragraph", "_TODO: project explanation"));
+  assert.ok(!agents.includes("_TODO:"), "scaffold must not emit literal _TODO: placeholders");
+  writeFileSync(join(repo, "AGENTS.md"), agents.replace("## What this repo is", "## What this repo is\n\nProject summary."));
   const again = await docsInit(repo, { apply: true, root, quiet: true });
   assert.deepEqual(again, [], "init rewrote files on the second run");
 });

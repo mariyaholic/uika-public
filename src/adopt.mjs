@@ -64,6 +64,30 @@ export function placeTokenBridge(source, destFile, apply, log = console.log) {
   return "collision";
 }
 
+export function projectAudience(root, targetPath) {
+  const regPath = join(root, "projects", "registry.json");
+  if (!existsSync(regPath)) return null;
+  let projects;
+  try { projects = JSON.parse(readFileSync(regPath, "utf8")).projects ?? {}; }
+  catch { return null; }
+  const normPath = (p) => resolve(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const target = normPath(targetPath);
+  let best = null;
+  let bestLen = -1;
+  for (const entry of Object.values(projects)) {
+    for (const p of entry.paths ?? []) {
+      const base = normPath(p);
+      if (target === base || target.startsWith(`${base}/`)) {
+        if (base.length > bestLen) {
+          bestLen = base.length;
+          best = entry.audience ?? "client-safe";
+        }
+      }
+    }
+  }
+  return best;
+}
+
 export function lawBlock(root) {
   const est = JSON.parse(readFileSync(join(root, "estate.json"), "utf8"));
   const e = est.estate;
@@ -71,21 +95,13 @@ export function lawBlock(root) {
   const harnesses = e.roster?.harnesses?.join(", ") ?? "claude, codex, opencode, cline, gemini, commandcode, dsh";
   return seal([
     LAW_BEGIN,
-    "## Uika estate law (generated — do not edit inside the markers)",
-    "",
-    "This repo is part of the Uika estate. The estate layer lives in the harness homes; this",
-    "block carries only what every session here must obey. Edit the source (Uika `estate.json`),",
-    "never this block; `uika docs render` regenerates it.",
-    "",
-    `- **Session start:** freshness scan (mtime-first), then read \`WORKSTACK.md\`.`,
-    `- **Handoff:** one 6-line block in the WORKSTACK thread — \`From→To / Done / Next / Files / Verify / Blockers\` (skills/handoff-protocol).`,
-    `- **Names:** handle \`<harness>.<role>\`; harness ∈ {${harnesses}}; role ∈ {${roles}}. Model is a field, never a name.`,
-    `- **Branches:** \`<feat|fix|docs|chore>/<kebab-topic>\`, ≤ 4 words, no agent names. Never push or rewrite main.`,
-    `- **Posture:** ${e.posture?.mode ?? "near-autopilot"}, secrets egress-locked, self-edit lock ${e.posture?.selfEditLock ?? "full"}.`,
-    `- **Find things:** \`uika find\` / \`uika where\` before exploring; \`uika path\` / \`uika layout\` for where a file goes.`,
-    `- **Finish:** run the wrap checklist; update \`WORKSTACK.md\`.`,
-    "",
-    "Full laws: Uika `AGENTS.md` and `register/adr/`. Skills: skills/handoff-protocol, find-fast, estate-sync.",
+    "## Uika estate law (generated; do not edit inside the markers)",
+    "Edit estate `estate.json`, never this block; regenerate with `uika docs render` when local.",
+    `- **Session start:** when resuming open-ended work or starting multi-file edits, check recent mtimes and read \`WORKSTACK.md\` (and \`LEARNINGS.md\` before heavy builds if present); skip on scoped or named-target requests.`,
+    `- **Posture & lock:** ${e.posture?.mode ?? "near-autopilot"}, secrets egress-locked (never read or print credentials), self-edit lock ${e.posture?.selfEditLock ?? "full"} (governance files locked; updating \`WORKSTACK.md\` threads is allowed, never its \`Verification\` section).`,
+    `- **Git & naming:** handle \`<harness>.<role>\` (harness in {${harnesses}}; role in {${roles}}); branches \`<feat|fix|docs|chore>/<kebab-topic>\` (<= 4 words). Never push or rewrite main.`,
+    `- **Prose (ADR-0062):** state claims directly with concrete numbers and file names, use noun-phrase headers, and avoid metaphors or dramatic framing (\`skills/plain-prose\`).`,
+    `- **Incidents & finish (ADR-0071):** append a structured SIM entry to \`LEARNINGS.md\` (if present) on unexpected failures, OOM, timeouts, or non-obvious workarounds; update \`WORKSTACK.md\` (if present) with one 6-line handoff (\`From→To / Done / Next / Files / Verify / Blockers\`) and run repo tests (or \`uika session check\` if \`uika\` is on PATH).`,
     FINGERPRINT,
     LAW_END,
   ]);
@@ -166,7 +182,6 @@ export async function adopt({ root, rest, apply, opts }) {
   const dryRun = opts?.["dry-run"] === true || !apply;
   const target = resolveTarget(root, rest[0]);
   const est = JSON.parse(readFileSync(join(root, "estate.json"), "utf8"));
-  const { skills, homes } = adoptionSkills(root, target.path);
   const log = (m) => console.log(m);
 
   const entry = { repo: target.name, path: target.path.replace(/\\/g, "/"), synced: new Date().toISOString().slice(0, 10), concerns: [] };
@@ -176,6 +191,14 @@ export async function adopt({ root, rest, apply, opts }) {
     ? "  distribution.targets: already declared"
     : `  distribution.targets: ADD (owner-authorised edit of estate.json):\n    ${JSON.stringify(entry)}`);
 
+  const audience = projectAudience(root, target.path);
+  if ((audience === "public" || audience === "client-safe") && !opts?.force) {
+    log(`SKIP  ${target.name}: audience "${audience}" excludes private uika:law, WORKSTACK.md, and full skill library copy (pass --force to override)`);
+    if (dryRun) console.log("\ndry run; add --apply to write. Originals outside the markers are never modified.");
+    return;
+  }
+
+  const { skills, homes } = adoptionSkills(root, target.path);
   refreshLaw(root, target.path, !dryRun, log);
 
   const ws = join(target.path, "WORKSTACK.md");

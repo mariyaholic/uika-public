@@ -1,15 +1,29 @@
 ---
 name: freshness-scan
-description: Mandatory session-start ritual — mtime-first scan for recently modified files, git fallback on ambiguity, then WORKSTACK read.
+description: "Conditional session-start ritual: mtime-first scan for recently modified files, git fallback on ambiguity, then WORKSTACK read."
 ---
 
 # Freshness scan
 
-Run this at session start in any estate repo. It exists because the most recent edits are usually *uncommitted* — git status lies about recency, mtimes don't.
+Run this at session start when resuming open-ended work, inspecting recent edits, or starting multi-file changes. Skip it when the prompt names exact target files or asks a scoped read-only question. It exists because the most recent edits are usually uncommitted: git status misses recency, mtimes do not.
 
-## Step 1 — mtime-first (primary)
+## Step 1: mtime-first (primary)
 
-PowerShell, depth-capped run in the launch directory (or repo root when inside a repo):
+Run a depth-capped scan in the launch directory (or repo root when inside a repo).
+
+POSIX / Linux / macOS (Bash):
+
+```sh
+find . -maxdepth 4 -type f \
+  -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.venv/*' \
+  -not -path '*/dist/*' -not -path '*/build/*' -not -path '*/__pycache__/*' \
+  -not -path '*/.worktrees/*' \
+  -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort -r | head -15
+```
+
+(`-printf` requires GNU find. On macOS, use `stat -f '%Sm %N' -t '%Y-%m-%d %H:%M'` via `-exec`, or run `uika find --since 1d` if `uika` is on PATH.)
+
+Windows (PowerShell):
 
 ```powershell
 Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue |
@@ -19,19 +33,19 @@ Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue |
   Format-Table -AutoSize
 ```
 
-Steps: read the top 10–15 rows aloud to yourself; if a file or pattern dominates, it's the active thread surface. Ask the estate (one crisp question) if the trail is ambiguous before exploring further.
+Read the top 10 to 15 rows; if a file or pattern dominates, treat it as the active thread surface. Ask the owner one direct question if the trail is ambiguous before exploring further.
 
-## Step 2 — git fallback (only when unsure)
+## Step 2: git fallback (only when unsure)
 
-If the mtime list doesn't explain why you're here or there's doubt over tracking state:
+If the mtime list does not explain the task or tracking state is unclear:
 
 1. `git status --short`
 2. Current branch vs main divergence: `git log --oneline -5` and `git branch -a`
 3. Stashes/worktrees if stack-adjacent: `git worktree list`
 
-## Step 3 — WORKSTACK read
+## Step 3: WORKSTACK read
 
-Read `WORKSTACK.md` in the repo root if present. It is the ledger of open threads; it decides whether your task belongs to an active thread or starts a new one. Keep it honest at wrap (see skills/wrap-checklist).
+Read `WORKSTACK.md` in the repo root if present (and `LEARNINGS.md` before heavy builds or tool runs if present). It is the ledger of open threads and decides whether the task belongs to an active thread or starts a new one. Keep it updated at wrap (see `skills/wrap-checklist`).
 
 ## Output (optional, in-session)
 
@@ -41,4 +55,4 @@ Git: branch feature/example, 12 dirty
 Workstack: 2 open threads, 1 assigned to this session
 ```
 
-Never assume the repo is well-behaved until both scans agree.
+Confirm both scans agree before making broad changes.

@@ -283,6 +283,9 @@ test("decideAuto adopts only a local project's first commit", () => {
   assert.equal(decideAuto({ ...base, repo: "C:/Users/x/Desktop/Uika/worktree" }), false, "the estate itself");
   assert.equal(decideAuto({ ...base, repo: "C:/Users/x/AppData/Local/Temp/scratch" }), false, "temp scratch repo");
   assert.equal(decideAuto({ ...base, repo: "C:/Users/x/Desktop/proj/node_modules/dep" }), false, "dependency checkout");
+  assert.equal(decideAuto({ ...base, repo: "C:/temp/uika-test" }), false, "temp dir on C:");
+  assert.equal(decideAuto({ ...base, repo: "C:/Users/x/.gemini/antigravity/brain/abc/scratch/pytest_0/repo" }), false, "AGY brain/pytest dir");
+  assert.equal(decideAuto({ ...base, repo: "C:/Users/x/proj/scratch/demo" }), false, "scratch dir");
 });
 
 test("decideAuto compares canonical paths: a symlinked temp or estate still excludes its repos", (t) => {
@@ -347,6 +350,24 @@ test("deploy adopt --skills-only registers a skills-only target and adds no law"
   assert.equal(readFileSync(join(repo, ".agents", "skills", "demo", "SKILL.md"), "utf8"), SKILL);
   assert.equal(existsSync(join(repo, "AGENTS.md")), false, "skills-only must not inject law");
   assert.equal(readAutoTargets(root).length, 1);
+});
+
+test("deploy adopt skips private law, docsInit, and full skill copy for public repos (dry-run and apply)", async (t) => {
+  const root = estateRoot(t);
+  const pubRepo = temp(t, "uika-pub-repo-");
+  mkdirSync(join(root, "projects"), { recursive: true });
+  mkdirSync(join(pubRepo, ".agents"), { recursive: true });
+  writeFileSync(join(root, "projects", "registry.json"), JSON.stringify({
+    projects: { pub: { paths: [pubRepo], audience: "public" } },
+  }));
+  const dryEntry = await deployAdopt(pubRepo, { apply: false, root });
+  assert.equal(dryEntry.law, false);
+  assert.equal(existsSync(join(root, "data", "deploy", "targets.json")), false, "dry run must not write targets.json");
+  const entry = await deployAdopt(pubRepo, { apply: true, root });
+  assert.equal(entry.law, false);
+  assert.equal(existsSync(join(pubRepo, "AGENTS.md")), false);
+  assert.equal(existsSync(join(pubRepo, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(pubRepo, ".agents", "skills", "demo")), false);
 });
 
 test("autoAdopt force runs the full adoption and records the target", async (t) => {

@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findSkills, skillHomes, skillCurrent, copySkill } from "./skills.mjs";
-import { refreshLaw, LOCAL_HOMES, adopt, resolveTarget, LAW_BEGIN, adoptionSkills } from "./adopt.mjs";
+import { refreshLaw, LOCAL_HOMES, adopt, resolveTarget, projectAudience, LAW_BEGIN, adoptionSkills } from "./adopt.mjs";
 import { ESTATE, TARGETS_REL, norm, resolveEstateRoot, readAutoTargets, registerTarget, unregisterTarget, targetsOf, isAdopted, adoptedTargets } from "./targets.mjs";
 import { docsInit } from "./docs.mjs";
 import { homeStates } from "./home.mjs";
@@ -214,6 +214,9 @@ export function decideAuto({ repo, estate = ESTATE, origin = "", hasParent = fal
   if (r === e || r.startsWith(`${e}/`)) return false;
   if (r.startsWith(canon(temp))) return false;
   if (r.includes("/node_modules/")) return false;
+  if (/^(?:[a-z]:)?\/(?:temp|tmp)(?:\/|$)/i.test(r)) return false;
+  if (/(?:^|\/)(?:scratch|pytest[^/]*|\.pytest_cache)(?:\/|$)/i.test(r)) return false;
+  if (r.includes("/.gemini/antigravity/brain/")) return false;
   if (origin) return false;
   if (hasParent) return false;
   if (adopted) return false;
@@ -276,15 +279,22 @@ export function syncExistingSkills(root, repo, apply, emit = console.log) {
 }
 
 // `uika deploy adopt <repo>` — one-shot adoption + registration for a repo that already exists.
-export async function deployAdopt(target, { apply, skillsOnly = false, root = ESTATE }) {
+export async function deployAdopt(target, { apply, skillsOnly = false, force = false, root = ESTATE }) {
   const resolved = resolveTarget(root, target);
   const repo = resolved.path; // the repo root the owner named; never walk up into an enclosing repo
-  adoptionSkills(root, repo); // Preflight before registering or touching the target.
-  const entry = registerTarget({ repo: resolved.name === resolved.path ? basename(repo) : resolved.name, path: repo, law: !skillsOnly, skills: true }, root, { write: apply });
+  const audience = projectAudience(root, repo);
+  const restricted = (audience === "public" || audience === "client-safe") && !force;
+  const lawEnabled = !skillsOnly && !restricted;
+  if (!restricted) adoptionSkills(root, repo); // Preflight before registering or touching the target.
+  const entry = registerTarget({ repo: resolved.name === resolved.path ? basename(repo) : resolved.name, path: repo, law: lawEnabled, skills: true }, root, { write: apply });
   if (!apply) { console.log(`would register ${entry.repo} -> ${entry.path} (law ${entry.law ? "on" : "off"}, skills on) in data/deploy/targets.json`); }
   else console.log(`REGISTERED ${entry.repo} -> ${entry.path} (law ${entry.law ? "on" : "off"}, skills on)`);
   if (skillsOnly) { syncExistingSkills(root, repo, apply, console.log); return entry; }
-  await adopt({ root, rest: [repo], apply, opts: {} });
+  if (restricted) {
+    console.log(`SKIP  ${entry.repo}: audience "${audience}" excludes private uika:law, docsInit, and full skill copy (pass --force to override)`);
+    return entry;
+  }
+  await adopt({ root, rest: [repo], apply, opts: { force } });
   await docsInit(repo, { apply, root });
   return entry;
 }
@@ -405,7 +415,7 @@ export async function deploy({ root, rest = [], apply = false, force = false, op
   }
   if (sub === "adopt") {
     if (!arg) throw new Error("usage: deploy adopt <repo|project> [--skills-only] [--apply]");
-    return deployAdopt(arg, { apply, skillsOnly: Boolean(opts["skills-only"]), root: estateRoot });
+    return deployAdopt(arg, { apply, skillsOnly: Boolean(opts["skills-only"]), force, root: estateRoot });
   }
   if (sub === "forget") {
     if (!arg) throw new Error("usage: deploy forget <repo> [--apply]");

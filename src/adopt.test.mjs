@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
-import { upsertBlock, lawBlock, placeTokenBridge, BRIDGE_MARKER } from "./adopt.mjs";
+import { upsertBlock, lawBlock, placeTokenBridge, projectAudience, adopt, BRIDGE_MARKER } from "./adopt.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const B = "<!-- uika:x:begin -->";
@@ -32,12 +32,50 @@ test("upsertBlock replaces between markers and preserves the rest", () => {
   assert.match(out, /NEW/);
 });
 
-test("lawBlock carries the law markers and the fingerprint", () => {
+test("lawBlock carries the law markers, fingerprint, and stays compact and em-dash-free", () => {
   const b = lawBlock(root);
   assert.match(b, /uika:law:begin/);
   assert.match(b, /uika:law:end/);
   assert.match(b, /uika:generated/);
+  assert.match(b, /never this block/);
+  assert.match(b, /Never push/);
   assert.match(b, /From→To/);
+  assert.match(b, /ADR-0062/);
+  assert.match(b, /ADR-0071/);
+  assert.ok(!b.includes("\u2014"), "lawBlock must not contain U+2014 em-dashes");
+  assert.ok(b.split(/\r?\n/).length <= 16, `lawBlock exceeded 16 lines: ${b.split(/\r?\n/).length}`);
+});
+
+test("projectAudience uses longest-prefix matching and adopt skips restricted repos", async (t) => {
+  const estRoot = tempDir(t);
+  const parentRepo = tempDir(t);
+  const nestedRepo = join(parentRepo, "public-child");
+  const privRepo = tempDir(t);
+  mkdirSync(nestedRepo, { recursive: true });
+  mkdirSync(join(nestedRepo, ".agents"), { recursive: true });
+  mkdirSync(join(estRoot, "projects"), { recursive: true });
+  mkdirSync(join(estRoot, "skills", "demo"), { recursive: true });
+  writeFileSync(join(estRoot, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: sample\n---\n");
+  writeFileSync(join(estRoot, "estate.json"), JSON.stringify({ estate: { posture: { mode: "near-autopilot", selfEditLock: "full" }, distribution: { targets: [] } } }));
+  writeFileSync(join(estRoot, "projects", "registry.json"), JSON.stringify({
+    projects: {
+      parent: { paths: [parentRepo], audience: "personal" },
+      nested: { paths: [nestedRepo], audience: "public" },
+      priv: { paths: [privRepo], audience: "personal" },
+    },
+  }));
+  assert.equal(projectAudience(estRoot, parentRepo), "personal");
+  assert.equal(projectAudience(estRoot, nestedRepo), "public");
+  assert.equal(projectAudience(estRoot, join(estRoot, "unknown")), null);
+
+  await adopt({ root: estRoot, rest: [nestedRepo], apply: true, opts: {} });
+  assert.equal(existsSync(join(nestedRepo, "AGENTS.md")), false);
+  assert.equal(existsSync(join(nestedRepo, "WORKSTACK.md")), false);
+  assert.equal(existsSync(join(nestedRepo, ".agents", "skills", "demo")), false);
+
+  await adopt({ root: estRoot, rest: [privRepo], apply: true, opts: {} });
+  assert.equal(existsSync(join(privRepo, "AGENTS.md")), true);
+  assert.equal(existsSync(join(privRepo, "WORKSTACK.md")), true);
 });
 
 // --- token bridge (ADR-0043): five cases + dry-run + estate-source guard ---

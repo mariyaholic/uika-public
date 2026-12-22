@@ -4,20 +4,20 @@ One line: what it is and who it is for.
 
 ## What / why
 
-_TODO: the problem and the shape of the answer._
+<!-- State the problem and the shape of the answer. -->
 
 ## Requirements
 
-_TODO: runtime, tools, accounts, anything that must exist first._
+<!-- List runtimes, tools, accounts, or prerequisites. -->
 
 ## Run
 
-_TODO: the commands that start it and verify it._
+<!-- List commands that start and verify the project. -->
 
 ## Layout
 
-_TODO: where the interesting parts live._
+<!-- Summarize where the main parts live. -->
 
 ## Status
 
-_TODO: working / scaffold / paused, and what is verified._
+<!-- State whether working, scaffold, or paused, and what is verified. -->

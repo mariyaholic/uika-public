@@ -27,10 +27,14 @@ Uika centralizes the estate contract into:
 1. `estate.json` — The machine-readable manifest (fleet, posture, budgets, distribution targets).
 2. `AGENTS.md` — The single human-authored canonical lawbook (strictly <=200 lines).
 
-Everything downstream is **generated, fingerprinted, and drift-audited**:
-- Repositories receive an injected `uika:law` block sealed with a SHA256 hash.
-- Harness instruction files (`CLAUDE.md`, `~/.dsh/AGENTS.md`, `~/.hermes.md`) are generated adapters.
+Everything downstream is **generated, fingerprinted, and drift-audited** across three layers:
+1. **Layer 1 (global home laws)**: generated harness home instructions (`~/AGENTS.md`, `~/.dsh/AGENTS.md`, `~/.hermes.md`) carry machine-local paths and harness seams.
+2. **Layer 2 (thin repo `AGENTS.md`)**: OS-agnostic project rules plus a compact portable `uika:law` block sealed with a SHA256 hash.
+3. **Layer 3 (on-demand `skills/`)**: detailed checklists and workflows loaded only when triggered.
+
+- `CLAUDE.md` stays a thin generated `@AGENTS.md` adapter in adopted repos.
 - Once the owner installs the post-commit hook (`uika deploy install --apply`, requires Git), commits touching law or skills distribute updates via `uika deploy`.
+- `public` and `client-safe` audience repos (from `projects/registry.json`) are excluded from private `uika:law`, `WORKSTACK.md`, `docsInit`, and full skill-library injection unless `--force` is passed.
 - `uika lint` (run on demand, or in CI with `--strict`) warns when the estate or a managed repository drifts.
 
 ---
@@ -61,8 +65,8 @@ This project is part of the managed estate.
 
 Uika replaces informal folklore with machine-enforced rituals:
 
-### A. Session Start: Mtime-First Freshness Scan
-Agents must inspect recently modified files before exploring or executing code:
+### A. Session Start: Conditional Mtime-First Freshness Scan
+Run an mtime scan and read `WORKSTACK.md` (and `LEARNINGS.md` before heavy builds if present) when resuming open-ended work, inspecting recent edits, or starting multi-file changes. Skip when the prompt names exact target files or asks a scoped read-only question.
 Linux / macOS (POSIX shell):
 ```sh
 find . -type f -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.venv/*' -not -path '*/dist/*' -printf '%T@ %p\n' | sort -rn | head -15
@@ -104,10 +108,11 @@ Agents operating in Uika must respect the four posture principles:
 1. **Near-Autopilot**: Read and modify code freely within the project sandbox. Run tests, linters, and verification scripts without blocking on trivial confirmations.
 2. **Light-Touch Secrets**: Local credentials (`.env`, auth stores, tokens) remain unread and unprinted. Configuration files reference environment variable names only (`secretEnv: "API_KEY"`).
 3. **Full Self-Edit Lock**: Agents must NEVER silently edit files that govern agents:
-   - Root `AGENTS.md`
+   - Root `AGENTS.md` and `CLAUDE.md`
    - `estate.json`
    - Harness configuration files (`.claude/`, `.codex/`, `.opencode/`)
-   - Home-law files (`~/.dsh/AGENTS.md`, `~/.hermes.md`)
+   - Home-law files (`~/AGENTS.md`, `~/.dsh/AGENTS.md`, `~/.hermes.md`)
+   *Note*: Updating thread and handoff entries in `WORKSTACK.md` is allowed; do not modify its `Verification` section.
    *Protocol*: Propose the exact diff in chat; the human owner reviews and commits.
 4. **Git Discipline**: Never commit or push directly to `main`. Create branches shaped `<feat|fix|docs|chore>/<kebab, up to 4 words>` (checked by `uika lint`) and leave pull requests for human review.
 

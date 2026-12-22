@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { adopt, FINGERPRINT } from "./adopt.mjs";
+import { adopt, lawBlock, claudeBlock, LAW_BEGIN, LAW_END, CLAUDE_BEGIN, CLAUDE_END, projectAudience } from "./adopt.mjs";
+import { blockState, renderBlock } from "./docs.mjs";
 import { skillHomes, findSkills } from "./skills.mjs";
 import { homeStates } from "./home.mjs";
 
@@ -16,6 +17,35 @@ New entries follow the Structured Incident Memory schema (\`arXiv:2611.18856v1\`
 \`Area\` (\`skills|video|deploy|design|state-machines|delegation|cli|security|data\`), \`Problem cluster\`, \`Root cause\`, \`Rationale\`, \`Predicted vs observed\`, and \`Provenance\`.
 
 `;
+
+export function stripLegacyTodoSections(text) {
+  const lf = text.replace(/\r\n/g, "\n");
+  const stripped = lf.replace(/^## [^\n]+\n+_TODO:[^\n]*\n*/gm, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+  return stripped.length ? `${stripped}\n` : "";
+}
+
+export function cleanLegacyClaude(text) {
+  const lf = text.replace(/\r\n/g, "\n");
+  const start = lf.indexOf(CLAUDE_BEGIN);
+  const end = lf.indexOf(CLAUDE_END, start);
+  if (start === -1 || end === -1) return null;
+
+  const outside = (lf.slice(0, start) + "\n" + lf.slice(end + CLAUDE_END.length))
+    .replace(/^## Checkpoints for long or delegated work\n[\s\S]*?(?=^## |(?![\s\S]))/gm, (section) =>
+      section.includes("scripts/agent/checkpoint") ? "" : section
+    )
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return t !== "# CLAUDE.md" && t !== "@AGENTS.md";
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const block = claudeBlock();
+  return outside ? `${outside}\n\n${block}\n` : `${block}\n`;
+}
 
 function extractLatestHandoff(text) {
   const lines = text.split(/\r?\n/);
@@ -88,15 +118,43 @@ export async function propagateRepo({ root, targetDir, apply = false, force = fa
     }
   }
 
-  // 3. uika:law AGENTS.md fingerprint sync (when opted in)
+  // 3. uika:law AGENTS.md block sync & untouched _TODO: cleanup (when opted in and audience permits)
+  const audience = projectAudience(root, absTarget);
+  const audienceBlocked = (audience === "public" || audience === "client-safe") && !force;
   const agentsPath = join(absTarget, "AGENTS.md");
-  if (existsSync(agentsPath)) {
-    const agentsText = readFileSync(agentsPath, "utf8");
-    if (agentsText.includes("uika:law") && !agentsText.includes(FINGERPRINT)) {
-      changes.push({ kind: "uika-law-sync", file: "AGENTS.md", detail: "Update uika:law block to current FINGERPRINT" });
-      if (apply) {
-        await adopt({ root, rest: [absTarget, force ? "--force" : ""].filter(Boolean), apply: true, opts: { force } });
+  if (!audienceBlocked && existsSync(agentsPath)) {
+    let agentsText = readFileSync(agentsPath, "utf8");
+    if (agentsText.includes("uika:law")) {
+      const expected = lawBlock(root);
+      const st = blockState(agentsText, LAW_BEGIN, LAW_END, expected);
+      if (st.state === "upgrade" || (st.state === "edited" && force)) {
+        const detail = st.state === "edited"
+          ? "Force-update hand-edited uika:law block to current lawBlock"
+          : `Upgrade uika:law block (${st.from ?? "stale"}) to current lawBlock`;
+        changes.push({ kind: "uika-law-sync", file: "AGENTS.md", detail });
+        if (apply) {
+          renderBlock(agentsPath, expected, { begin: LAW_BEGIN, end: LAW_END, apply: true, force, log: () => {} });
+          agentsText = readFileSync(agentsPath, "utf8");
+        }
       }
+      if (agentsText.includes("_TODO:")) {
+        const cleaned = stripLegacyTodoSections(agentsText);
+        if (cleaned !== agentsText.replace(/\r\n/g, "\n")) {
+          changes.push({ kind: "agents-todo-strip", file: "AGENTS.md", detail: "Strip untouched _TODO: placeholder sections from AGENTS.md" });
+          if (apply) atomicWrite(agentsPath, cleaned);
+        }
+      }
+    }
+  }
+
+  // 4. CLAUDE.md legacy checkpoint collapse & adapter sync
+  const claudePath = join(absTarget, "CLAUDE.md");
+  if (!audienceBlocked && existsSync(claudePath)) {
+    const claudeText = readFileSync(claudePath, "utf8");
+    const cleanedClaude = cleanLegacyClaude(claudeText);
+    if (cleanedClaude !== null && cleanedClaude !== claudeText.replace(/\r\n/g, "\n")) {
+      changes.push({ kind: "claude-adapter-sync", file: "CLAUDE.md", detail: "Collapse legacy checkpoint block and sync CLAUDE.md adapter" });
+      if (apply) atomicWrite(claudePath, cleanedClaude);
     }
   }
 
@@ -157,7 +215,7 @@ export async function propagateGithub({
           const statusOut = execRunner("git", ["-C", repoDir, "status", "--porcelain"]);
           if (statusOut && statusOut.trim()) {
             execRunner("git", ["-C", repoDir, "add", "-A"]);
-            execRunner("git", ["-C", repoDir, "commit", "-m", "chore(aurora): sync Setlist workstack and Encore SIM header from Uika"]);
+            execRunner("git", ["-C", repoDir, "commit", "-m", "chore(aurora): sync portable estate law, CLAUDE adapter, workstack, and Encore SIM"]);
             execRunner("git", ["-C", repoDir, "push", "-f", "origin", "chore/prima-aurora-sync"]);
 
             const existingOut = execRunner("gh", [
@@ -168,8 +226,8 @@ export async function propagateGithub({
             if (!prUrl) {
               const createOut = execRunner("gh", [
                 "pr", "create", "--repo", slug, "--base", defaultBranch, "--head", "chore/prima-aurora-sync",
-                "--title", "chore(aurora): sync Setlist workstack and Encore SIM header",
-                "--body", "Automated Prima Aurora propagation (ADR-0071, ADR-0072, ADR-0073).",
+                "--title", "chore(aurora): sync portable estate law, CLAUDE adapter, workstack, and Encore SIM",
+                "--body", "Automated Prima Aurora propagation (ADR-0071, ADR-0072, ADR-0073, ADR-0080).",
               ]);
               prUrl = createOut ? createOut.trim() : null;
             }
@@ -201,6 +259,18 @@ export async function propagateGithub({
   return { ok: failedCount === 0, applied: apply, autoMerge, failedCount, results };
 }
 
+export function isExcludedGithubRepo(repoObj, privateNames, owner) {
+  const slug = repoObj?.nameWithOwner ?? "";
+  if (!slug) return true;
+  const lowOwner = String(owner || "").toLowerCase();
+  const repoName = repoObj.name || slug.split("/")[1] || "";
+  const lowName = repoName.toLowerCase();
+  if (slug === `${owner}/Uika` || lowName === "uika-public" || lowName.endsWith("-public")) return true;
+  if (lowOwner && slug.toLowerCase().startsWith(`${lowOwner}/es-transfer-`)) return true;
+  if (repoObj.isPrivate === false && (privateNames.has(`${lowName}-dev`) || privateNames.has(`${lowName}-private`))) return true;
+  return false;
+}
+
 export function discoverGithubRepos({ owner, execRunner = defaultExecRunner } = {}) {
   const resolvedOwner = owner ?? process.env.UIKA_GITHUB_OWNER;
   if (!resolvedOwner) {
@@ -208,11 +278,16 @@ export function discoverGithubRepos({ owner, execRunner = defaultExecRunner } = 
   }
   try {
     const out = execRunner("gh", [
-      "repo", "list", resolvedOwner, "--no-archived", "--source", "--limit", "200", "--json", "nameWithOwner",
+      "repo", "list", resolvedOwner, "--no-archived", "--source", "--limit", "200", "--json", "nameWithOwner,name,isPrivate",
     ]);
     const parsed = JSON.parse(out || "[]");
-    const excluded = new Set([`${resolvedOwner}/Uika`, `${resolvedOwner}/uika-public`]);
-    const list = parsed.map((r) => r.nameWithOwner).filter((slug) => slug && !excluded.has(slug));
+    const privateNames = new Set(
+      parsed
+        .filter((r) => r?.isPrivate === true)
+        .map((r) => String(r.name || (r.nameWithOwner || "").split("/")[1] || "").toLowerCase())
+        .filter(Boolean)
+    );
+    const list = parsed.filter((r) => !isExcludedGithubRepo(r, privateNames, resolvedOwner)).map((r) => r.nameWithOwner);
     if (list.length > 0) return list;
   } catch {}
   return DEFAULT_GITHUB_REPOS;
@@ -316,10 +391,16 @@ export async function aurora({ root, rest, opts }) {
           driftCount++;
           continue;
         }
+        const audience = projectAudience(root, t.path);
+        if ((audience === "public" || audience === "client-safe") && !force) continue;
         const agentsPath = join(t.path, "AGENTS.md");
         const hasAgents = existsSync(agentsPath);
         const agentsText = hasAgents ? readFileSync(agentsPath, "utf8") : "";
-        const isStale = !hasAgents || (agentsText.includes("uika:law") && !agentsText.includes(FINGERPRINT));
+        let isStale = !hasAgents;
+        if (hasAgents && agentsText.includes("uika:law")) {
+          const st = blockState(agentsText, LAW_BEGIN, LAW_END, lawBlock(root)).state;
+          isStale = st === "upgrade" || (st === "edited" && force);
+        }
         if (isStale) {
           console.log(`[drift] Target "${t.repo}" ${hasAgents ? "has drifted AGENTS.md" : "lacks AGENTS.md"}`);
           driftCount++;
